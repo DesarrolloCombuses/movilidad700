@@ -97,6 +97,8 @@
       fallas: {}, sueltos: [], cargadoEn: null },
     // Novedades del conductor (sql v11): trasbordo, varado, accidente u otra, con su video
     nov: { desde: null, hasta: null, lista: null, error: null, cargando: false, hay: true, tipo: "", limpiado: false },
+    // La fila de los puntos y los metidos a mano (sql v20)
+    fila: { filas: null, flota: [], aMano: [], diario: [], hayAMano: true, hayDiario: true, error: null, cargando: false, cargadoEn: null },
     // Movilidad: la Base de datos de Movilidad 2026 (movilidad.sql: ajustes y archivos planos)
     mov: { desde: null, hasta: null, datos: null, filas: null, error: null, cargando: false, resumenAbierto: false,
       noRealizadosPromesa: null,
@@ -455,10 +457,12 @@
   function enrutar() {
     if (!state.user) return;
     var partes = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
-    var vista = ["dia", "bases", "conductores", "alistamiento", "bus", "informes", "movilidad", "gestores", "novedades"].indexOf(partes[0]) >= 0 ? partes[0] : "dia";
+    var vista = ["dia", "fila", "bases", "conductores", "alistamiento", "bus", "informes", "movilidad", "gestores", "novedades"].indexOf(partes[0]) >= 0 ? partes[0] : "dia";
     mostrarVista(vista);
     if (vista === "dia") {
       abrirDia(esFecha(partes[1]) ? partes[1] : state.dia.fecha || diaDeHoy());
+    } else if (vista === "fila") {
+      abrirFila();
     } else if (vista === "bases") {
       abrirBases(esFecha(partes[1]) ? partes[1] : state.dia.fecha || diaDeHoy());
     } else if (vista === "conductores") {
@@ -493,6 +497,7 @@
     $("vistaGestores").hidden = vista !== "gestores";
     $("vistaMovilidad").hidden = vista !== "movilidad";
     $("vistaNovedades").hidden = vista !== "novedades";
+    $("vistaFila").hidden = vista !== "fila";
     Array.prototype.forEach.call(document.querySelectorAll("[data-pestana]"), function (a) {
       if (a.getAttribute("data-pestana") === vista) a.setAttribute("aria-current", "page");
       else a.removeAttribute("aria-current");
@@ -3554,6 +3559,383 @@
     } catch (_) { /* se intenta la próxima vez */ }
   }
 
+  // ================================================================ FILA (sql v20): quién espera turno, y meter a mano
+  // La fila que publica el programa de la fila (enturne_filas), la misma de la app del aeropuerto y el portal del
+  // conductor. El bus con el GPS dañado no lo ve llegar nadie y nunca entra: un despachador lo mete a mano
+  // (fila_meter_a_mano). Control no escribe la fila: el pedido queda en fila_a_mano y el vigilante de la fila lo pasa
+  // en menos de un minuto, en el turno de su hora de llegada. Lo saca solo cuando le dan despacho, o con Sacar.
+  var PUNTOS_FILA = ["Aeropuerto", "Almacentro", "Nutibara", "Terminal Norte"];
+  var MOTIVOS_A_MANO = { gps_danado: "GPS dañado o apagado", no_lo_metio: "Tiene GPS pero el sistema no lo metió", otro: "Otro" };
+  var CAMPOS_FILA = "mid,interno,punto,pos,llego_en,espera_min,llegada_tipo,itinerario_id,itinerario,actualizado_en";
+  // En el AEROPUERTO la fila va por itinerario: la app del aeropuerto y el portal del conductor hacen un grupo por el
+  // itinerario con que subió cada bus, cada uno con su numeración ("4 de 6"). Aquí se ve igual, y al meter un bus allá
+  // se escoge con cuál subió, para que quede en su grupo y no en "Sin itinerario". Los de subida, con el nombre de Sonar.
+  var SUBIDAS_AEROPUERTO = [["4505", "Almacentro-Tunel-Aeropuerto"], ["4504", "ccsandiego-tunel-aeropuerto"],
+    ["4502", "Nutibara-exposiciones-tunel-aeropuerto"], ["4500", "Terminalnorte-autopista-aeropuerto"],
+    ["3395", "San Diego-Aeropuerto-Variante Palmas"], ["3387", "Nutibara-Aeropuerto-Autopista"],
+    ["3394", "Nutibara-Aeropuerto-Variante Palmas"]];
+  var SIN_ITINERARIO = "Sin itinerario";
+  var PUNTO_POR_ITINERARIO = "Aeropuerto";
+  var FILA_VIEJA_MS = 3 * 60 * 1000;         // la fila sin publicar esto: el programa de la fila no está trabajando
+  var A_MANO_LENTO_MS = 3 * 60 * 1000;       // un pedido sin entrar esto: el vigilante no lo ha recogido
+
+  function normalizarIt(v) { return String(v == null ? "" : v).toLowerCase().replace(/\s+/g, ""); }
+
+  // El nombre con que se ve un itinerario: el que trae la fila del servidor para ese código o, si no, el de Sonar.
+  function nombreSubida(id) {
+    id = String(id || "");
+    var f = (state.fila.filas || []).filter(function (r) { return String(r.itinerario_id || "") === id && r.itinerario; })[0];
+    if (f) return f.itinerario;
+    var c = SUBIDAS_AEROPUERTO.filter(function (x) { return x[0] === id; })[0];
+    return c ? c[1] : "";
+  }
+
+  // El código de subida al aeropuerto que trae el bus en Sonar (código o nombre), o "".
+  function subidaDelBus(b) {
+    var v = b && b.itinerario_id;
+    if (!v) return "";
+    var c = SUBIDAS_AEROPUERTO.filter(function (x) { return x[0] === String(v) || normalizarIt(x[1]) === normalizarIt(v); })[0];
+    return c ? c[0] : "";
+  }
+
+  function haceTexto(ms) {
+    var min = Math.max(0, Math.round(ms / 60000));
+    if (min < 1) return "hace menos de 1 min";
+    if (min < 60) return "hace " + min + " min";
+    var h = Math.floor(min / 60), m = min % 60;
+    return "hace " + h + " h" + (m ? " " + m + " min" : "");
+  }
+
+  // "14:20" de hoy (hora de Colombia) -> ISO. Si queda más tarde que ahora es de anoche (las 23:50 a las 00:10).
+  function horaDeHoyAIso(hhmm) {
+    var m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || "").trim());
+    if (!m || +m[1] > 23 || +m[2] > 59) return null;
+    var t = Date.parse(fechaDe(Date.now()) + "T" + (m[1].length < 2 ? "0" : "") + m[1] + ":" + m[2] + ":00-05:00");
+    if (t > Date.now() + 2 * 60000) t -= 24 * HORA_MS;
+    return new Date(t).toISOString();
+  }
+
+  function abrirFila() {
+    var f = state.fila;
+    pintarFila();
+    if (!f.cargando && (!f.filas || Date.now() - (f.cargadoEn || 0) > 20000)) cargarFila(!!f.filas);
+  }
+
+  async function cargarFila(silencioso) {
+    var f = state.fila;
+    if (f.cargando) return;
+    f.cargando = true;
+    var listo = silencioso ? sinCarga : empezarCarga("Trayendo la fila…");
+    try {
+      var hoy = diaDeHoy();
+      var r = await Promise.all([
+        conTiempo(client.from("enturne_filas").select(CAMPOS_FILA).limit(500)),
+        conTiempo(client.from("enturne_flota").select("mid,interno,estado,itinerario_id,gps_en,actualizado_en").limit(500)),
+        conTiempo(client.from("fila_a_mano").select("*").or("dia.eq." + hoy + ",estado.in.(pedido,en_fila)").order("pedido_en", { ascending: false }).limit(300)),
+        conTiempo(client.from("fila_vigilante").select("id,en,que,interno,punto,motivo").eq("dia", hoy).order("en", { ascending: false }).limit(300)),
+      ]);
+      if (r[0].error) throw r[0].error;
+      if (r[1].error) throw r[1].error;
+      f.filas = r[0].data || [];
+      f.flota = r[1].data || [];
+      f.hayAMano = !(r[2].error && faltaTabla(r[2].error));
+      if (r[2].error && f.hayAMano) throw r[2].error;
+      f.aMano = r[2].error ? [] : r[2].data || [];
+      f.hayDiario = !(r[3].error && faltaTabla(r[3].error));
+      f.diario = r[3].error ? [] : r[3].data || [];
+      f.error = null;
+      f.cargadoEn = Date.now();
+    } catch (err) {
+      f.error = err;
+    } finally {
+      listo();
+      f.cargando = false;
+      if (state.vista === "fila") pintarFila();
+    }
+  }
+
+  // Un renglón por bus (si a un bus le cambiaron el GPS sale dos veces: se queda el del GPS más nuevo).
+  function flotaPorBus(flota) {
+    var por = {};
+    (flota || []).forEach(function (b) {
+      var k = String(b.interno || "").replace(/^0+/, "");
+      if (k && (!por[k] || Date.parse(b.gps_en || 0) > Date.parse(por[k].gps_en || 0))) por[k] = b;
+    });
+    return por;
+  }
+
+  function comoEntro(r) {
+    if (r.llegada_tipo === "a_mano") return chip("info", "A mano");
+    if (r.llegada_tipo === "vigilante") {
+      return r.itinerario_id ? chip("revisa", "Vigilante") + '<span class="menor">despacho al revés o sin cerrar</span>'
+        : chip("revisa", "Parqueado") + '<span class="menor">sin despacho</span>';
+    }
+    return '<span class="menor">Con despacho</span>';
+  }
+
+  // Los renglones de un punto: en el aeropuerto, un grupo por itinerario (por nombre, los sin itinerario al final),
+  // cada uno numerado desde 1, como la app del aeropuerto; en los demás, una sola lista.
+  function renglonesFila(p, lista) {
+    var fila = function (r, i) {
+      return "<tr" + (r.llegada_tipo === "a_mano" ? ' class="fila-a-mano"' : "") + '><td class="n"><strong>' + (i + 1) + "</strong></td>" +
+        '<td><span class="bus-num">' + esc(r.interno) + "</span></td>" +
+        "<td>" + esc(hora(r.llego_en)) + "</td>" +
+        '<td class="n">' + (r.llego_en ? esc(String(Math.max(0, Math.round((Date.now() - Date.parse(r.llego_en)) / 60000)))) + " min" : "—") + "</td>" +
+        "<td>" + comoEntro(r) + "</td></tr>";
+    };
+    if (p !== PUNTO_POR_ITINERARIO) return lista.map(fila).join("");
+    var grupos = {};
+    lista.forEach(function (r) {
+      var k = r.itinerario || (r.itinerario_id && nombreSubida(r.itinerario_id)) || SIN_ITINERARIO;
+      (grupos[k] || (grupos[k] = [])).push(r);
+    });
+    return Object.keys(grupos).sort(function (a, b) {
+      return (a === SIN_ITINERARIO) - (b === SIN_ITINERARIO) || a.localeCompare(b, "es");
+    }).map(function (k) {
+      return '<tr class="fila-grupo"><th colspan="5">' + esc(k) + ' <span class="fila-cuenta">' + grupos[k].length +
+        (grupos[k].length === 1 ? " bus" : " buses") + "</span></th></tr>" + grupos[k].map(fila).join("");
+    }).join("");
+  }
+
+  function pintarFila() {
+    var f = state.fila, cuerpo = $("filaCuerpo");
+    pintarMeterFila();
+    if (!f.filas) {
+      cuerpo.innerHTML = f.error ? cajaError("No se pudo traer la fila: " + textoError(f.error), "recargar-fila")
+        : '<p class="cargando">Trayendo la fila…</p>';
+      return;
+    }
+    var html = "";
+    if (f.error) html += cajaError("No se pudo actualizar la fila: " + textoError(f.error), "recargar-fila");
+    var foto = Math.max.apply(null, f.flota.map(function (b) { return Date.parse(b.actualizado_en) || 0; }).concat([0]));
+    var vieja = !foto || Date.now() - foto > FILA_VIEJA_MS;
+    $("filaSub").textContent = "Quién está esperando turno en cada punto, como lo ven la app del aeropuerto y el portal del conductor." +
+      (foto ? " Publicada a las " + hora(new Date(foto).toISOString()) + "." : "");
+    if (vieja) {
+      html += '<p class="caja-error">El programa de la fila no publica desde ' + (foto ? "las " + esc(hora(new Date(foto).toISOString())) : "hace rato") +
+        ": la lista puede estar vieja, y lo que se meta a mano entra cuando vuelva a publicar.</p>";
+    }
+    // --- la fila de cada punto
+    var porPunto = {};
+    f.filas.forEach(function (r) { (porPunto[r.punto] || (porPunto[r.punto] = [])).push(r); });
+    var puntos = PUNTOS_FILA.concat(Object.keys(porPunto).filter(function (p) { return PUNTOS_FILA.indexOf(p) < 0; }).sort());
+    html += '<div class="fila-puntos">' + puntos.map(function (p) {
+      var lista = (porPunto[p] || []).slice().sort(function (a, b) {
+        return (a.pos == null) - (b.pos == null) || (a.pos || 0) - (b.pos || 0) ||
+          (!a.itinerario_id) - (!b.itinerario_id) || (Date.parse(a.llego_en) || 0) - (Date.parse(b.llego_en) || 0);
+      });
+      return '<section class="fila-punto' + (p === PUNTO_POR_ITINERARIO ? " fila-punto-it" : "") + '"><h2>' + esc(p) + ' <span class="fila-cuenta">' + lista.length + (lista.length === 1 ? " bus" : " buses") + "</span></h2>" +
+        (p === PUNTO_POR_ITINERARIO && lista.length ? '<p class="nota fila-por-it">Por itinerario, como en la app del aeropuerto: el turno es dentro de cada uno.</p>' : "") +
+        (!lista.length ? '<p class="vacio">Nadie esperando.</p>' :
+          '<table><thead><tr><th class="n">Turno</th><th>Bus</th><th>Llegó</th><th class="n">Espera</th><th>Cómo</th></tr></thead><tbody>' +
+          renglonesFila(p, lista) + "</tbody></table>") + "</section>";
+    }).join("") + "</div>";
+
+    // --- los metidos a mano hoy
+    html += '<h2 class="fila-titulo">Metidos a mano hoy</h2>';
+    if (!f.hayAMano) {
+      html += '<p class="caja-error">Falta correr fila_vigilante.sql (la versión 20) en Supabase.</p>';
+    } else if (!f.aMano.length) {
+      html += '<p class="vacio">Nadie metido a mano hoy.</p>';
+    } else {
+      var enFila = {};
+      f.filas.forEach(function (r) { enFila[String(r.mid)] = r; });
+      html += '<div class="tabla-caja"><table class="tabla-a-mano"><thead><tr><th>Hora</th><th>Bus</th><th>Punto</th><th>Llegó</th>' +
+        "<th>Por qué</th><th>Quién</th><th>Estado</th></tr></thead><tbody>" +
+        f.aMano.map(function (x) {
+          var estado;
+          if (x.estado === "pedido") {
+            estado = chip("revisa", "Esperando que entre") +
+              (Date.now() - Date.parse(x.pedido_en) > A_MANO_LENTO_MS
+                ? '<span class="menor fila-lento">Todavía no entra: el vigilante de la fila no lo ha recogido. Avise a sistemas.</span>'
+                : '<span class="menor">entra en menos de un minuto</span>');
+          } else if (x.estado === "en_fila") {
+            var r = enFila[String(x.mid)];
+            estado = chip("ok", "En la fila") + '<span class="menor">' + (r ? esc(r.punto) + " · entró a las " + esc(hora(x.entro_en)) : "entró a las " + esc(hora(x.entro_en))) + "</span>" +
+              (x.sacar_pedido_en ? '<span class="menor fila-lento">Saliendo: lo sacó ' + esc(x.sacar_pedido_por || "") + "</span>" : "");
+          } else {
+            estado = chip("", "Salió") + '<span class="menor">' + esc(hora(x.salio_en)) + " · " + esc(x.salida || "") + "</span>";
+          }
+          var sacar = state.revisor && x.estado !== "fuera" && !x.sacar_pedido_en
+            ? ' <button class="btn btn-chico" type="button" data-fila-sacar="' + esc(x.id) + '">Sacar</button>' : "";
+          return "<tr" + (x.estado === "fuera" ? ' class="apagado"' : "") + "><td>" + esc(hora(x.pedido_en)) + "</td>" +
+            '<td><span class="bus-num">' + esc(x.interno) + "</span></td><td>" + esc(x.punto) +
+            (x.itinerario_id ? '<span class="menor">' + esc(nombreSubida(x.itinerario_id) || x.itinerario_id) + "</span>" : "") +
+            "</td><td>" + esc(hora(x.llego_en)) + "</td>" +
+            "<td>" + esc(MOTIVOS_A_MANO[x.motivo] || x.motivo) + (x.nota ? '<span class="menor">' + esc(x.nota) + "</span>" : "") + "</td>" +
+            '<td><span class="menor">' + esc(x.pedido_por || "") + "</span></td>" +
+            "<td>" + estado + sacar + "</td></tr>";
+        }).join("") + "</tbody></table></div>";
+    }
+
+    // --- lo que hizo el vigilante hoy
+    if (f.hayDiario && f.diario.length) {
+      var QUE = { metio: ["ok", "Metió"], saco: ["", "Sacó"], aviso: ["revisa", "Aviso"] };
+      html += '<details class="fila-diario"><summary>Lo que hizo el vigilante de la fila hoy (' + f.diario.length + ")</summary>" +
+        '<div class="tabla-caja"><table><thead><tr><th>Hora</th><th></th><th>Bus</th><th>Punto</th><th>Qué pasó</th></tr></thead><tbody>' +
+        f.diario.map(function (d) {
+          var q = QUE[d.que] || ["", d.que];
+          return "<tr><td>" + esc(hora(d.en)) + "</td><td>" + chip(q[0], q[1]) + "</td><td>" + esc(d.interno || "—") + "</td>" +
+            "<td>" + esc(d.punto || "—") + '</td><td class="fila-motivo">' + esc(d.motivo || "") + "</td></tr>";
+        }).join("") + "</tbody></table></div></details>";
+    }
+    cuerpo.innerHTML = html;
+  }
+
+  // El formulario para meter un bus (solo los despachadores). No se vuelve a pintar mientras alguien escribe en él.
+  function pintarMeterFila() {
+    var f = state.fila, caja = $("filaMeter");
+    if (!state.revisor) {
+      caja.innerHTML = '<p class="nota">Meter un bus a la fila a mano (cuando se le daña el GPS) solo lo pueden hacer los despachadores (tarjeta_revisores).</p>';
+      return;
+    }
+    if (!f.filas || !f.hayAMano) { caja.innerHTML = ""; return; }
+    var form = $("filaFormMeter");
+    if (form && form.contains(document.activeElement)) { pistaBusFila(); return; }
+    var antes = form ? { bus: form.bus.value, punto: form.punto.value, hora: form.hora.value, motivo: form.motivo.value, nota: form.nota.value,
+      it: form.it.value, horaSola: form.hora.getAttribute("data-sola") === "1", itSolo: form.it.getAttribute("data-sola") === "1" } : null;
+    var porBus = flotaPorBus(f.flota);
+    var ocupado = {};
+    f.filas.forEach(function (r) { ocupado[String(r.interno).replace(/^0+/, "")] = "ya está en la fila de " + r.punto; });
+    f.aMano.forEach(function (x) { if (x.estado !== "fuera") ocupado[x.interno] = "ya lo metieron a mano"; });
+    var buses = Object.keys(porBus).sort(compararInternos);
+    caja.innerHTML = '<form id="filaFormMeter" class="fila-meter" data-form="fila-meter" novalidate>' +
+      "<div><h2>Meter un bus a la fila a mano</h2>" +
+      '<p class="nota">Para el bus con el GPS dañado: el sistema no lo ve llegar y no lo mete solo. Entra en menos de un minuto, en el turno de la hora en que llegó, y sale solo cuando le den despacho.</p></div>' +
+      '<div class="fila-meter-campos">' +
+      '<label class="campo"><span>Bus</span><select name="bus" required><option value="">Escoja…</option>' +
+      buses.map(function (k) {
+        return '<option value="' + esc(k) + '"' + (ocupado[k] ? " disabled" : "") + ">" + esc(k + (ocupado[k] ? " · " + ocupado[k] : "")) + "</option>";
+      }).join("") + "</select></label>" +
+      '<label class="campo"><span>Punto</span><select name="punto" required><option value="">Escoja…</option>' +
+      PUNTOS_FILA.map(function (p) { return '<option value="' + esc(p) + '">' + esc(p) + "</option>"; }).join("") + "</select></label>" +
+      '<label class="campo" id="filaCampoIt" hidden><span>Subió por</span><select name="it"><option value="">Escoja el itinerario…</option>' +
+      SUBIDAS_AEROPUERTO.map(function (x) { return '<option value="' + esc(x[0]) + '">↑ ' + esc(nombreSubida(x[0]) + " (" + x[0] + ")") + "</option>"; }).join("") +
+      "</select></label>" +
+      '<label class="campo"><span>Llegó a las</span><input name="hora" type="time" required></label>' +
+      '<label class="campo"><span>Por qué</span><select name="motivo">' +
+      Object.keys(MOTIVOS_A_MANO).map(function (k) { return '<option value="' + k + '">' + esc(MOTIVOS_A_MANO[k]) + "</option>"; }).join("") + "</select></label>" +
+      '<label class="campo fila-nota"><span>Nota (si es otro motivo)</span><input name="nota" maxlength="300" autocomplete="off"></label>' +
+      '<button class="btn btn-primario" type="submit" id="filaMeterBtn">Meter a la fila</button>' +
+      "</div>" +
+      '<p id="filaPista" class="nota"></p><p id="filaMeterError" class="error" hidden></p></form>';
+    form = $("filaFormMeter");
+    if (antes) {
+      ["bus", "punto", "hora", "motivo", "nota", "it"].forEach(function (k) { form[k].value = antes[k]; });
+      if (antes.itSolo) form.it.setAttribute("data-sola", "1");
+      if (form.bus.selectedOptions[0] && form.bus.selectedOptions[0].disabled) form.bus.value = "";
+    }
+    // La hora sale en la de ahora y se mantiene al día hasta que la persona la cambie.
+    if (!antes || antes.horaSola || !form.hora.value) {
+      form.hora.value = fmtHora.format(new Date()).replace(/[^\d:]/g, "");
+      form.hora.setAttribute("data-sola", "1");
+    }
+    form.hora.addEventListener("input", function () { form.hora.removeAttribute("data-sola"); });
+    form.it.addEventListener("change", function () { form.it.removeAttribute("data-sola"); pistaBusFila(); });
+    form.bus.addEventListener("change", function () { sugerirSubida(form); pistaBusFila(); });
+    form.punto.addEventListener("change", function () { sugerirSubida(form); pistaBusFila(); });
+    sugerirSubida(form);
+    pistaBusFila();
+  }
+
+  // En el aeropuerto: "Subió por" se ve, y si nadie lo ha escogido sale el del despacho de subida que trae el bus.
+  function sugerirSubida(form) {
+    var enAeropuerto = form.punto.value === PUNTO_POR_ITINERARIO;
+    $("filaCampoIt").hidden = !enAeropuerto;
+    if (!enAeropuerto || (form.it.value && form.it.getAttribute("data-sola") !== "1")) return;
+    var sug = subidaDelBus(flotaPorBus(state.fila.flota)[form.bus.value]);
+    form.it.value = sug;
+    if (sug) form.it.setAttribute("data-sola", "1"); else form.it.removeAttribute("data-sola");
+  }
+
+  // Debajo del formulario: qué dice el GPS del bus escogido.
+  function pistaBusFila() {
+    var form = $("filaFormMeter"), pista = $("filaPista");
+    if (!form || !pista) return;
+    var b = flotaPorBus(state.fila.flota)[form.bus.value];
+    if (!b) { pista.textContent = ""; return; }
+    var hace = b.gps_en ? Date.now() - Date.parse(b.gps_en) : null;
+    var texto = hace == null ? "El " + form.bus.value + " no tiene ningún reporte de GPS."
+      : hace > 15 * 60000 ? "GPS del " + form.bus.value + ": el último reporte fue a las " + hora(b.gps_en) + " (" + haceTexto(hace) + ")."
+      : "Ojo: el GPS del " + form.bus.value + " sí está reportando (" + haceTexto(hace) + "). Si está parqueado en el punto, el sistema lo debería meter solo en unos 10 minutos.";
+    if (form.punto.value === PUNTO_POR_ITINERARIO) {
+      texto += form.it.getAttribute("data-sola") === "1" && form.it.value
+        ? " Subió por " + nombreSubida(form.it.value) + ": es el despacho que tiene en Sonar (cámbielo si subió por otro)."
+        : " Escoja por qué itinerario subió: en el aeropuerto la fila va por itinerario.";
+    }
+    pista.textContent = texto;
+  }
+
+  async function meterAMano(form) {
+    var err = $("filaMeterError");
+    err.hidden = true;
+    var bus = form.bus.value, punto = form.punto.value, motivo = form.motivo.value, nota = form.nota.value.trim();
+    var it = punto === PUNTO_POR_ITINERARIO ? form.it.value : "";
+    var llego = horaDeHoyAIso(form.hora.value);
+    var malo = !bus ? "Escoja el bus." : !punto ? "Escoja el punto." :
+      punto === PUNTO_POR_ITINERARIO && !it ? "Escoja por qué itinerario subió (la fila del aeropuerto va por itinerario)." :
+      !llego ? "Escriba la hora en que llegó." :
+      Date.now() - Date.parse(llego) > 6 * HORA_MS ? "La hora de llegada es de hace más de 6 horas." :
+      motivo === "otro" && nota.length < 3 ? "Escriba por qué lo mete." : "";
+    if (malo) { err.textContent = malo; err.hidden = false; return; }
+    $("filaMeterBtn").disabled = true;
+    try {
+      var res = await conTiempo(client.rpc("fila_meter_a_mano", { p_interno: bus, p_punto: punto, p_llego_en: llego, p_motivo: motivo,
+        p_nota: nota || null, p_itinerario_id: it || null }));
+      if (res.error) throw res.error;
+      aviso("Listo: el " + bus + " entra a la fila de " + punto + (it ? " (" + nombreSubida(it) + ")" : "") + " en menos de un minuto.");
+      $("filaMeter").innerHTML = "";                  // el formulario sale limpio
+      cargarFila(true);
+    } catch (e) {
+      err.textContent = textoError(e);
+      err.hidden = false;
+    } finally {
+      if ($("filaMeterBtn")) $("filaMeterBtn").disabled = false;
+    }
+  }
+
+  function abrirSacarAMano(id) {
+    var x = (state.fila.aMano || []).filter(function (p) { return String(p.id) === String(id); })[0];
+    if (!x) return;
+    var opciones = ["Ya lo despacharon (por radio o sin Sonar)", "Se varó o salió de servicio", "Lo metí por error"];
+    abrirHoja("Sacar el " + x.interno + " de la fila",
+      "<p>El <strong>" + esc(x.interno) + "</strong> en " + esc(x.punto) + ", llegó a las " + esc(hora(x.llego_en)) + "." +
+        (x.estado === "pedido" ? " Todavía no ha entrado: no entra." : " Sale de la fila en menos de un minuto.") + "</p>" +
+      '<p class="nota">Queda anotado quién lo sacó y por qué. Si después vuelve al punto, se mete otra vez.</p>' +
+      '<form id="formSacarAMano" novalidate><fieldset class="fila-motivos"><legend>Por qué</legend>' +
+      opciones.map(function (o, i) {
+        return '<label><input type="radio" name="motivo" value="' + esc(o) + '"' + (i ? "" : " checked") + "> " + esc(o) + "</label>";
+      }).join("") + '<label><input type="radio" name="motivo" value=""> Otro</label></fieldset>' +
+      '<label class="campo"><span>Escriba el motivo (si es otro)</span><textarea id="sacarAManoOtro" maxlength="300"></textarea></label>' +
+      '<p id="sacarAManoError" class="error" hidden></p>' +
+      '<div class="acciones"><button class="btn btn-peligro" type="submit" id="sacarAManoBtn">Sacar</button>' +
+      '<button class="btn" type="button" data-cerrar-hoja>Cancelar</button></div></form>',
+      function (caja) {
+        caja.querySelector("#formSacarAMano").addEventListener("submit", async function (ev) {
+          ev.preventDefault();
+          var elegido = caja.querySelector('input[name="motivo"]:checked');
+          var motivo = (elegido && elegido.value) || $("sacarAManoOtro").value.trim();
+          if (motivo.length < 3) {
+            $("sacarAManoError").textContent = "Escriba por qué lo saca.";
+            $("sacarAManoError").hidden = false;
+            return;
+          }
+          $("sacarAManoBtn").disabled = true;
+          try {
+            var res = await conTiempo(client.rpc("fila_sacar_a_mano", { p_id: x.id, p_motivo: motivo }));
+            if (res.error) throw res.error;
+            cerrarHoja();
+            aviso(res.data === "fuera" ? "Listo: el " + x.interno + " no entra a la fila." : "Listo: el " + x.interno + " sale de la fila en menos de un minuto.");
+            cargarFila(true);
+          } catch (e) {
+            $("sacarAManoError").textContent = textoError(e);
+            $("sacarAManoError").hidden = false;
+            $("sacarAManoBtn").disabled = false;
+          }
+        });
+      });
+  }
+
   // ================================================================ MOVILIDAD: la "Base de datos" de Movilidad 2026
   // Un renglón por bus y día con las mismas 25 columnas del Excel de movilidad, como lo sacaba la plantilla
   // 700control (github DesarrolloCombuses/700control) con el archivo de Sonar. Sale de lo que publica el programa
@@ -5663,6 +6045,7 @@
         else if (accion === "recargar-alistamiento") cargarAlistamiento();
         else if (accion === "recargar-movilidad") cargarMovilidad();
         else if (accion === "recargar-novedades") cargarNovedades();
+        else if (accion === "recargar-fila") cargarFila();
         return;
       }
       if (t.closest("[data-cerrar-hoja]") || t === $("hoja")) return cerrarHoja();
@@ -5681,6 +6064,7 @@
       if ((el = t.closest("[data-nov-video]"))) return verVideoNovedad(el.getAttribute("data-nov-video"));
       if ((el = t.closest("[data-nov-anular]"))) return abrirAnularNovedad(el.getAttribute("data-nov-anular"));
       if ((el = t.closest("[data-per-anular]"))) return abrirAnularPersonal(el.getAttribute("data-per-anular"));
+      if ((el = t.closest("[data-fila-sacar]"))) return abrirSacarAMano(el.getAttribute("data-fila-sacar"));
       if (t.closest("a, input, textarea, select, form")) return;
       if ((el = t.closest("tr[data-mov-dia]"))) {
         var dia = el.getAttribute("data-mov-dia");
@@ -5721,8 +6105,15 @@
       ev.preventDefault();
       if (cual === "viaje-manual") guardarManualViaje(form);
       else if (cual === "dia-manual") guardarManualDia(form);
+      else if (cual === "fila-meter") meterAMano(form);
     });
     $("hojaCerrar").addEventListener("click", cerrarHoja);
+    $("filaRecargar").addEventListener("click", function () { cargarFila(); });
+
+    // La fila cambia a cada rato: mientras se ve, se vuelve a pedir cada 30 segundos.
+    setInterval(function () {
+      if (state.user && state.vista === "fila" && !document.hidden) cargarFila(true);
+    }, 30 * 1000);
 
     // El día de hoy se vuelve a pedir solo cada 2 minutos mientras se ve (en el Día o en Por base).
     setInterval(function () {

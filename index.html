@@ -20,7 +20,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
-  <link rel="stylesheet" href="./css/control.css?v=0.21.0">
+  <link rel="stylesheet" href="./css/control.css?v=0.22.0">
 </head>
 <body>
 
@@ -50,6 +50,7 @@
     <p class="marca"><span class="marca-punto"></span>Combuses <b>Control</b></p>
     <nav class="pestanas" aria-label="Secciones">
       <a href="#/dia" data-pestana="dia">Día</a>
+      <a href="#/fila" data-pestana="fila">Fila</a>
       <a href="#/bases" data-pestana="bases">Por base</a>
       <a href="#/conductores" data-pestana="conductores">Por conductor</a>
       <a href="#/alistamiento" data-pestana="alistamiento">Alistamiento</a>
@@ -380,6 +381,19 @@
       <div id="novCuerpo"></div>
     </section>
 
+    <!-- ---- La fila de los puntos y meter a mano el bus con el GPS dañado (v0.22.0, sql v20: fila_vigilante.sql) ---- -->
+    <section id="vistaFila" class="vista" hidden>
+      <div class="cabeza">
+        <div>
+          <h1>La fila de los puntos</h1>
+          <p id="filaSub" class="sub">Quién está esperando turno en cada punto, como lo ven la app del aeropuerto y el portal del conductor.</p>
+        </div>
+        <button id="filaRecargar" class="btn btn-sutil" type="button">Actualizar</button>
+      </div>
+      <div id="filaMeter"></div>
+      <div id="filaCuerpo"></div>
+    </section>
+
   </main>
 </div>
 
@@ -413,7 +427,7 @@
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-<script src="./js/control-config.js?v=0.21.0"></script>
-<script src="./js/control.js?v=0.21.0"></script>
+<script src="./js/control-config.js?v=0.22.0"></script>
+<script src="./js/control.js?v=0.22.0"></script>
 </body>
 </html>

@@ -507,3 +507,43 @@ td.alist-celda { min-width: 150px; }
 .alist-lista li[data-conforme="false"] > span[aria-hidden] { color: var(--danger); }
 .alist-lista li .menor { display: inline; margin-left: 4px; }
 #alistCuerpo td.obs { white-space: normal; min-width: 220px; max-width: 420px; }
+
+/* La fila de los puntos y meter a mano (v0.22.0, sql v20) */
+.fila-meter {
+  display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; margin-bottom: 14px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.fila-meter h2 { font-size: 17px; }
+.fila-meter .nota { margin: 4px 0 0; }
+.fila-meter-campos { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+.fila-meter-campos .fila-nota { flex: 1 1 200px; }
+.fila-meter-campos .fila-nota input { width: 100%; }
+#filaPista:empty { display: none; }
+#filaPista { margin: 0; color: var(--ink-2); }
+.fila-puntos { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.fila-punto {
+  min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: var(--shadow); overflow-x: auto;
+}
+.fila-punto h2 { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 10px 12px; font-size: 16px; border-bottom: 1px solid var(--line); }
+.fila-cuenta { font-size: 12.5px; font-weight: 650; color: var(--muted); }
+.fila-punto .vacio { padding: 16px 12px; }
+.fila-punto tr.fila-a-mano td { background: var(--info-soft); }
+.fila-titulo { margin: 4px 0 10px; font-size: 17px; }
+.tabla-a-mano td { vertical-align: top; }
+.tabla-a-mano tr.apagado td { color: var(--muted); }
+.tabla-a-mano .btn-chico { min-height: 28px; margin-top: 4px; }
+.fila-lento { color: var(--warn-ink); font-weight: 650; }
+.fila-diario { margin-top: 16px; }
+.fila-diario > summary { cursor: pointer; font-weight: 700; color: var(--primary-strong); margin-bottom: 8px; }
+.fila-motivo { white-space: normal; min-width: 240px; }
+.fila-motivos { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.fila-motivos legend { padding: 0 4px; font-size: 12.5px; font-weight: 650; color: var(--ink-2); }
+.fila-motivos label { display: flex; align-items: center; gap: 8px; }
+.fila-motivos input { min-height: 0; }
+.fila-punto tr.fila-grupo th { padding: 10px 12px 4px; font-size: 13.5px; font-weight: 700; color: var(--primary-strong); background: var(--panel); text-align: left; text-transform: none; letter-spacing: 0; border-top: 1px solid var(--line); white-space: normal; }
+.fila-punto tr.fila-grupo .fila-cuenta { margin-left: 6px; }
+@media (min-width: 900px) { .fila-punto-it { grid-column: span 2; } }
+.fila-punto tr.fila-grupo:first-child th { border-top: 0; }
+.fila-punto .fila-por-it { margin: 0; padding: 6px 12px 0; }
+#filaCampoIt select { max-width: 340px; }

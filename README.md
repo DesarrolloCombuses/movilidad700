@@ -270,6 +270,32 @@ que trabajaron"*. Pestaña **Por conductor** (`#/conductores/fecha`):
   salió por el biométrico o por la programación).
 - Sin la función en la base dice *"Falta correr tarjeta_viajes_conductor.sql"*.
 
+### La fila de los puntos y meter un bus a mano (v0.22.0, SQL v20)
+
+Pedido del usuario el 24-oct-2026: *"en el caso de que un GPS se dañe, la idea es que desde Control se pueda meter a la
+lista, porque el sistema no lo va a generar"*. Pestaña **Fila** (`#/fila`), se actualiza sola cada 30 segundos:
+
+- **La fila de cada punto** (Aeropuerto, Almacentro, Nutibara, Terminal Norte): la misma `enturne_filas` que ven la app
+  del aeropuerto y el portal del conductor, con el turno, la hora de llegada, la espera y *cómo entró* (con despacho,
+  *Parqueado* sin despacho, o *A mano*). Si el programa de la fila deja de publicar más de 3 min, sale en rojo.
+- **Meter a la fila** (solo despachadores, `tarjeta_revisores`): el bus, el punto, la hora en que llegó (sale la de
+  ahora) y por qué (*GPS dañado o apagado*, *Tiene GPS pero el sistema no lo metió*, u *Otro* con nota). Debajo dice
+  cuándo reportó el GPS de ese bus por última vez. Los buses que ya están en la fila salen bloqueados.
+- **En el Aeropuerto la fila va por itinerario** (9-nov-2026), como en la app del aeropuerto y el portal del conductor:
+  un grupo por el itinerario con que subió cada bus, numerado dentro del grupo. Al meter un bus allá se escoge
+  *Subió por* (los de subida; sale el despacho de subida que trae en Sonar, si lo tiene) y queda en su grupo.
+  Sin eso caería en *Sin itinerario*.
+- **Control no escribe la fila** (esa la escribe solo la cuenta del programa): `fila_meter_a_mano` deja el pedido en
+  `fila_a_mano` y el vigilante de la fila lo pasa en menos de un minuto, en el turno de su hora de llegada. Ej.: el 707
+  llegó al Aeropuerto a las 14:20 con el GPS apagado; entre los que llegaron a las 14:10 y a las 14:30, queda en medio.
+- **Sale solo** cuando le dan despacho (un despacho nuevo de Sonar después de su hora de llegada), cuando el programa lo
+  ve llegar con su GPS (manda el GPS: un carro, un turno), o a las 6 horas. Con *GPS dañado* la posición del GPS no
+  cuenta (puede estar pegada en otro lado); con los otros motivos sí: si se va lejos 30 min, pierde el turno.
+- **Sacar** (solo despachadores, con el motivo; `fila_sacar_a_mano`): si no había entrado, no entra; si ya está, sale
+  en menos de un minuto. Nada se borra: queda quién lo metió, quién lo sacó y por qué.
+- Abajo, *Metidos a mano hoy* (con su estado: esperando, en la fila, salió y por qué) y *Lo que hizo el vigilante de la
+  fila hoy* (`fila_vigilante`). Sin la v20 en la base dice *"Falta correr fila_vigilante.sql"*.
+
 ### El personal que registra el conductor (v0.21.0, SQL v17)
 
 Pedido del usuario el 22-oct-2026: si la persona de la empresa no tiene internet, el **conductor** la registra desde su
