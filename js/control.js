@@ -95,6 +95,8 @@
     // Alistamiento (sql v16): la revisión diaria de cada bus (la app de alistamiento del SICOV)
     alist: { fecha: null, buses: null, error: null, cargando: false, base: baseGuardada(), estado: "", sinFuncion: false,
       fallas: {}, sueltos: [], cargadoEn: null },
+    // Preoperacional de las rutas (13-dic-2026): los avisos al celular y quién revisó
+    preop: { fecha: null, datos: null, error: null, cargando: false, ruta: "", filtro: "", sinFuncion: false, cargadoEn: null },
     // Novedades del conductor (sql v11): trasbordo, varado, accidente u otra, con su video
     nov: { desde: null, hasta: null, lista: null, error: null, cargando: false, hay: true, tipo: "", limpiado: false },
     // La fila de los puntos y los metidos a mano (sql v20)
@@ -457,7 +459,7 @@
   function enrutar() {
     if (!state.user) return;
     var partes = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
-    var vista = ["dia", "fila", "bases", "conductores", "alistamiento", "bus", "informes", "movilidad", "gestores", "novedades"].indexOf(partes[0]) >= 0 ? partes[0] : "dia";
+    var vista = ["dia", "fila", "bases", "conductores", "alistamiento", "preoperacional", "bus", "informes", "movilidad", "gestores", "novedades"].indexOf(partes[0]) >= 0 ? partes[0] : "dia";
     mostrarVista(vista);
     if (vista === "dia") {
       abrirDia(esFecha(partes[1]) ? partes[1] : state.dia.fecha || diaDeHoy());
@@ -469,6 +471,8 @@
       abrirConductores(esFecha(partes[1]) ? partes[1] : state.con.fecha || state.dia.fecha || diaDeHoy());
     } else if (vista === "alistamiento") {
       abrirAlistamiento(esFecha(partes[1]) ? partes[1] : state.alist.fecha || state.dia.fecha || diaDeHoy());
+    } else if (vista === "preoperacional") {
+      abrirPreop(esFecha(partes[1]) ? partes[1] : state.preop.fecha || diaDeHoy());
     } else if (vista === "bus") {
       abrirBus(partes[1] || state.bus.interno, esFecha(partes[2]) ? partes[2] : state.bus.fecha || state.dia.fecha || diaDeHoy());
     } else if (vista === "gestores") {
@@ -492,6 +496,7 @@
     $("vistaBases").hidden = vista !== "bases";
     $("vistaConductores").hidden = vista !== "conductores";
     $("vistaAlistamiento").hidden = vista !== "alistamiento";
+    $("vistaPreop").hidden = vista !== "preoperacional";
     $("vistaBus").hidden = vista !== "bus";
     $("vistaInformes").hidden = vista !== "informes";
     $("vistaGestores").hidden = vista !== "gestores";
@@ -513,6 +518,7 @@
     if (state.dia.fecha) document.querySelector('[data-pestana="bases"]').href = "#/bases/" + state.dia.fecha;
     if (state.con.fecha || state.dia.fecha) document.querySelector('[data-pestana="conductores"]').href = "#/conductores/" + (state.con.fecha || state.dia.fecha);
     if (state.alist.fecha || state.dia.fecha) document.querySelector('[data-pestana="alistamiento"]').href = "#/alistamiento/" + (state.alist.fecha || state.dia.fecha);
+    if (state.preop.fecha) document.querySelector('[data-pestana="preoperacional"]').href = "#/preoperacional/" + state.preop.fecha;
     if (state.bus.interno) bus.href = "#/bus/" + encodeURIComponent(state.bus.interno) + "/" + state.bus.fecha;
     if (state.ges.fecha) document.querySelector('[data-pestana="gestores"]').href = "#/gestores/" + state.ges.fecha;
     if (state.nov.desde) document.querySelector('[data-pestana="novedades"]').href = "#/novedades/" + state.nov.desde + "/" + state.nov.hasta;
@@ -3339,6 +3345,263 @@
     XLSX.writeFile(libro, "alistamiento_" + s.fecha + ".xlsx");
   }
 
+  // ================================================================ PREOPERACIONAL de las rutas: los avisos y quién revisó
+  // Pedido del usuario el 13-dic-2026: "¿es posible saber cuándo un despachador ve la notificación?" → "las dos" (en el
+  // Portal de Documentos y aquí). Zamora, Aranjuez y la 313 hacen la preoperacional en el Portal de Documentos; al
+  // guardarla, a los celulares de los despachadores de esa ruta les llega un aviso. Aquí se ve, por preoperacional y por
+  // despachador: cuándo le llegó el aviso, cuándo lo tocó, si lo quitó sin abrirlo y cuándo abrió el checklist (revisada).
+  // Ningún celular cuenta si la persona solo MIRÓ el aviso sin tocarlo. Lo lee control_preop_seguimiento
+  // (20261213150000_preop_seguimiento.sql), que SOLO LEE. Sin cédulas ni nombres de conductores.
+  var RUTAS_PREOP_CORTAS = { "ZAMORA": "Zamora", "ARANJUEZ - GUADALUPE": "Aranjuez", "TERMINAL 313 (TERMINAL - TERMINAL)": "313" };
+  function rutaPreop(r) { return RUTAS_PREOP_CORTAS[r] || capitalizar(r || ""); }
+  var ESTADOS_PREOP = { OK: { tono: "ok", texto: "OK" }, ALERTA: { tono: "revisa", texto: "Con fallas" }, CRITICO: { tono: "mal", texto: "No apta" } };
+  function minutosPreop(a, b) { return a && b ? Math.round((Date.parse(b) - Date.parse(a)) / 60000) : null; }
+  function textoMinutos(m) {
+    if (m == null) return "";
+    if (m < 1) return "menos de 1 min";
+    return m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60 ? (m % 60) + " min" : "");
+  }
+  function medianaDe(xs) {
+    if (!xs.length) return null;
+    var s = xs.slice().sort(function (a, b) { return a - b; }), k = Math.floor(s.length / 2);
+    return s.length % 2 ? s[k] : Math.round((s[k - 1] + s[k]) / 2);
+  }
+  function primeraDe(lista, campo) {
+    return lista.reduce(function (a, c) { return c[campo] && (!a || c[campo] < a[campo]) ? c : a; }, null);
+  }
+
+  function armarPreop(d) {
+    var preops = (d.preops || []).map(function (p) {
+      var cuentas = p.cuentas || [];
+      var rev = primeraDe(cuentas, "reviso"), lle = primeraDe(cuentas, "llego"), toc = primeraDe(cuentas, "toco");
+      return {
+        id: p.id, ruta: p.ruta, fecha: p.fecha, hecha: p.hecha_en, placa: p.placa || "", interno: p.interno || "",
+        estado: p.estado, aviso: p.aviso, cuentas: cuentas,
+        llego: lle ? lle.llego : null, toco: toc ? toc.toco : null,
+        borro: cuentas.some(function (c) { return c.borro && !c.toco && !c.reviso; }),
+        revision: rev ? { en: rev.reviso, nombre: rev.nombre } : null,
+        minRevisar: rev ? minutosPreop(p.hecha_en, rev.reviso) : null,
+      };
+    });
+    return { preops: preops, despachadores: d.despachadores || [], rutas: d.rutas || [] };
+  }
+
+  function abrirPreop(fecha) {
+    var s = state.preop;
+    var cambio = s.fecha !== fecha;
+    s.fecha = fecha;
+    $("preopFecha").value = fecha;
+    actualizarPestanas();
+    if (cambio || !s.datos) {
+      s.datos = null;
+      s.error = null;
+      pintarPreop();
+      cargarPreop();
+    } else {
+      pintarPreop();
+    }
+  }
+
+  async function cargarPreop(sola) {
+    var s = state.preop, fecha = s.fecha;
+    var listo = sola ? sinCarga : empezarCarga("Trayendo las preoperacionales del " + fechaLarga(fecha).toLowerCase() + "…");
+    s.cargando = true;
+    $("preopActualizar").disabled = true;
+    try {
+      var r = await conTiempo(client.rpc("control_preop_seguimiento", { p_desde: fecha, p_hasta: fecha }));
+      if (s.fecha !== fecha) return;
+      if (r.error) {
+        if (sinLaFuncion(r.error)) { s.sinFuncion = true; s.datos = null; s.error = null; return; }
+        throw r.error;
+      }
+      s.sinFuncion = false;
+      s.datos = armarPreop(r.data || {});
+      s.cargadoEn = Date.now();
+      s.error = null;
+    } catch (err) {
+      if (s.fecha === fecha) { s.error = err; s.sinFuncion = false; }
+    } finally {
+      listo();
+      s.cargando = false;
+      $("preopActualizar").disabled = false;
+      if (state.vista === "preoperacional" && s.fecha === fecha) pintarPreop();
+    }
+  }
+
+  function preopDeRuta() {
+    var s = state.preop;
+    return (s.datos ? s.datos.preops : []).filter(function (p) { return !s.ruta || p.ruta === s.ruta; });
+  }
+  function preopVisibles() {
+    var f = state.preop.filtro;
+    return preopDeRuta().filter(function (p) {
+      if (f === "sin_revisar") return !p.revision;
+      if (f === "fallas") return p.estado !== "OK";
+      if (f === "sin_aviso") return !(p.aviso && p.aviso.enviados > 0);
+      return true;
+    });
+  }
+
+  function celdaAviso(p) {
+    var a = p.aviso;
+    if (!a) return '<span class="menor">—</span>';
+    if (a.enviados > 0) return esc("A " + a.enviados + (a.enviados === 1 ? " celular" : " celulares")) +
+      (a.fallidos ? '<span class="menor">' + esc(a.fallidos + " no salió") + "</span>" : "");
+    if (a.celulares > 0) return chip("mal", "No salió");
+    return chip("revisa", "Nadie con avisos");
+  }
+
+  // Una línea por despachador: "Nombre 6:31".
+  function lineasCuentas(p, campo, conMinutos) {
+    var con = p.cuentas.filter(function (c) { return c[campo]; });
+    if (!con.length) return "—";
+    var varias = p.cuentas.length > 1;
+    return con.map(function (c) {
+      var m = conMinutos ? minutosPreop(p.hecha, c[campo]) : null;
+      return "<strong>" + esc(hora(c[campo])) + "</strong>" +
+        (varias || conMinutos ? '<span class="menor">' + esc([varias ? c.nombre : "", m != null ? textoMinutos(m) + " después" : ""]
+          .filter(Boolean).join(" · ")) + "</span>" : "");
+    }).join("");
+  }
+
+  function pintarPreop() {
+    var s = state.preop;
+    var cuerpo = $("preopCuerpo");
+    $("preopSub").textContent = fechaLarga(s.fecha) + ". Las preoperacionales de las rutas (Portal de Documentos): cuándo le " +
+      "llegó el aviso a cada despachador, cuándo lo tocó y cuándo abrió el checklist.";
+    $("preopExcel").disabled = !s.datos || !s.datos.preops.length;
+    $("preopFiltro").value = s.filtro;
+    if (s.sinFuncion) {
+      cuerpo.innerHTML = '<p class="caja-error">Falta correr 20261213150000_preop_seguimiento.sql en Supabase.</p>';
+      return;
+    }
+    if (!s.datos) {
+      cuerpo.innerHTML = s.error ? cajaError("No se pudo traer la preoperacional: " + textoError(s.error), "recargar-preop")
+        : '<p class="cargando">Trayendo las preoperacionales…</p>';
+      return;
+    }
+    var sel = $("preopRuta"), cuenta = {};
+    s.datos.rutas.forEach(function (r) { cuenta[r] = 0; });
+    s.datos.preops.forEach(function (p) { cuenta[p.ruta] = (cuenta[p.ruta] || 0) + 1; });
+    sel.innerHTML = '<option value="">Todas las rutas</option>' + Object.keys(cuenta).map(function (r) {
+      return '<option value="' + esc(r) + '">' + esc(rutaPreop(r) + " · " + cuenta[r]) + "</option>";
+    }).join("");
+    sel.value = cuenta[s.ruta] != null ? s.ruta : "";
+    s.ruta = sel.value;
+
+    var deRuta = preopDeRuta();
+    var revisadas = deRuta.filter(function (p) { return p.revision; });
+    var tiempos = revisadas.map(function (p) { return p.minRevisar; }).filter(function (m) { return m != null && m >= 0; });
+    var med = medianaDe(tiempos);
+    var conAviso = deRuta.filter(function (p) { return p.aviso && p.aviso.enviados > 0; });
+    var desp = s.datos.despachadores.filter(function (x) { return !s.ruta || (x.rutas || []).indexOf(s.ruta) >= 0; });
+    var celulares = desp.reduce(function (a, x) { return a + (x.celulares || []).length; }, 0);
+    var sinActivar = desp.filter(function (x) { return !(x.celulares || []).length; }).length;
+    var sinRevisar = deRuta.length - revisadas.length;
+    function caja(titulo, grande, chico, tono) {
+      return '<div class="total"' + (tono ? ' data-tono="' + tono + '"' : "") + "><span>" + titulo + "</span><strong>" + grande + "</strong>" +
+        (chico ? "<small>" + chico + "</small>" : "") + "</div>";
+    }
+    var porRuta = s.ruta ? "" : Object.keys(cuenta).map(function (r) { return rutaPreop(r) + " " + cuenta[r]; }).join(" · ");
+    var html = '<div class="totales">' +
+      caja("Preoperacionales", deRuta.length, esc(porRuta || "las hizo el conductor")) +
+      caja("Revisadas", revisadas.length, deRuta.length ? Math.round(100 * revisadas.length / deRuta.length) + " % · abrieron el checklist" : "", revisadas.length ? "bien" : "") +
+      caja("Sin revisar", sinRevisar, "nadie abrió el checklist", sinRevisar ? "revisa" : "") +
+      caja("Tiempo para revisar", med != null ? esc(textoMinutos(med)) : "—", tiempos.length ? "la mitad, en menos de eso" : "") +
+      caja("Avisos que salieron", conAviso.length, esc(celulares + (celulares === 1 ? " celular" : " celulares") + " con avisos" +
+        (sinActivar ? " · " + sinActivar + (sinActivar === 1 ? " despachador" : " despachadores") + " sin activar" : "")), celulares ? "" : "mal") +
+      "</div>";
+
+    // Los despachadores: cuántos celulares tienen los avisos y qué hicieron este día.
+    if (desp.length) {
+      html += '<h2 class="seccion-titulo">Despachadores</h2><div class="tabla-caja"><table><thead><tr><th>Despachador</th><th>Ruta</th>' +
+        "<th>Celulares con avisos</th><th>Le llegaron</th><th>Tocó el aviso</th><th>Revisó</th><th>Tiempo para revisar</th></tr></thead><tbody>" +
+        desp.map(function (x) {
+          var suyas = deRuta.filter(function (p) { return (x.rutas || []).indexOf(p.ruta) >= 0; });
+          var marcas = suyas.map(function (p) {
+            return { p: p, c: p.cuentas.filter(function (c) { return c.clave === x.clave; })[0] || null };
+          });
+          var lle = marcas.filter(function (m) { return m.c && m.c.llego; }).length;
+          var toc = marcas.filter(function (m) { return m.c && m.c.toco; }).length;
+          var rev = marcas.filter(function (m) { return m.c && m.c.reviso; });
+          var medX = medianaDe(rev.map(function (m) { return minutosPreop(m.p.hecha, m.c.reviso); }).filter(function (v) { return v != null && v >= 0; }));
+          var cels = x.celulares || [];
+          return "<tr><td><strong>" + esc(x.nombre) + "</strong></td>" +
+            "<td>" + esc((x.rutas || []).map(rutaPreop).join(", ")) + "</td>" +
+            "<td>" + (cels.length ? cels.map(function (c) {
+              return esc(c.dispositivo || "Celular") + '<span class="menor">' + esc("desde " + momento(c.desde) +
+                (c.ultimo_envio ? " · último aviso " + momento(c.ultimo_envio) : "") + (c.ultimo_error ? " · falló: " + c.ultimo_error : "")) + "</span>";
+            }).join("") : chip("mal", "No ha activado los avisos")) + "</td>" +
+            '<td class="num">' + (suyas.length ? lle + " de " + suyas.length : "—") + "</td>" +
+            '<td class="num">' + (suyas.length ? toc + " de " + suyas.length : "—") + "</td>" +
+            '<td class="num">' + (suyas.length ? rev.length + " de " + suyas.length : "—") + "</td>" +
+            '<td class="num">' + (medX != null ? esc(textoMinutos(medX)) : "—") + "</td></tr>";
+        }).join("") + "</tbody></table></div>";
+    }
+
+    var lista = preopVisibles();
+    html += '<h2 class="seccion-titulo">Cada preoperacional</h2>';
+    if (!deRuta.length) {
+      html += '<p class="vacio">Ningún conductor ha hecho la preoperacional este día.</p>';
+    } else if (!lista.length) {
+      html += '<p class="vacio">Ninguna preoperacional con ese filtro.</p>';
+    } else {
+      html += '<div class="tabla-caja"><table><thead><tr><th>Hora</th><th>Ruta</th><th>Bus</th><th>Estado</th><th>Aviso</th>' +
+        "<th>Le llegó</th><th>Lo tocó</th><th>Revisada</th></tr></thead><tbody>" +
+        lista.map(function (p) {
+          var e = ESTADOS_PREOP[p.estado] || { tono: "", texto: p.estado || "—" };
+          var borrados = p.cuentas.filter(function (c) { return c.borro && !c.toco && !c.reviso; });
+          return "<tr>" +
+            '<td class="num"><strong>' + esc(hora(p.hecha)) + "</strong></td>" +
+            "<td>" + esc(rutaPreop(p.ruta)) + "</td>" +
+            '<td><span class="bus-num">' + esc(p.interno || "—") + '</span><span class="menor">' + esc(p.placa) + "</span></td>" +
+            "<td>" + chip(e.tono, e.texto) + "</td>" +
+            "<td>" + celdaAviso(p) + "</td>" +
+            '<td class="num">' + lineasCuentas(p, "llego", false) + "</td>" +
+            '<td class="num">' + lineasCuentas(p, "toco", true) +
+              (borrados.length ? '<span class="menor">' + esc("Lo quitó sin abrirlo: " + borrados.map(function (c) {
+                return (p.cuentas.length > 1 ? c.nombre + " " : "") + hora(c.borro); }).join(", ")) + "</span>" : "") + "</td>" +
+            '<td class="num">' + (p.revision ? lineasCuentas(p, "reviso", true) : chip("revisa", "Sin revisar")) + "</td></tr>";
+        }).join("") + "</tbody></table></div>";
+    }
+    html += '<p class="pie">' + (s.cargadoEn ? "Actualizado a las " + fmtHora.format(new Date(s.cargadoEn)) + ". " : "") +
+      "Le llegó y Lo tocó los cuenta el celular del despachador, solo si activó los avisos en el Portal de Documentos. " +
+      "Revisada = abrió el checklist en el portal (venga o no del aviso). Ningún celular avisa si la persona solo miró el aviso " +
+      "sin tocarlo. Quitarlo sin abrirlo solo lo cuentan los Android.</p>";
+    cuerpo.innerHTML = html;
+  }
+
+  function excelPreop() {
+    if (!window.XLSX) return aviso("No cargó la herramienta del Excel. Revise el internet y recargue.", "mal");
+    var s = state.preop;
+    if (!s.datos || !s.datos.preops.length) return;
+    var lista = preopVisibles();
+    var filas = lista.map(function (p) {
+      var e = ESTADOS_PREOP[p.estado] || { texto: p.estado || "" };
+      return { "Día": p.fecha, "Hora": hora(p.hecha), "Ruta": rutaPreop(p.ruta), "Bus": p.interno, "Placa": p.placa, "Estado": e.texto,
+        "Aviso a celulares": p.aviso ? p.aviso.enviados || 0 : "", "Le llegó": p.llego ? hora(p.llego) : "", "Lo tocó": p.toco ? hora(p.toco) : "",
+        "Revisada": p.revision ? hora(p.revision.en) : "", "Revisada por": p.revision ? p.revision.nombre : "",
+        "Minutos para revisar": p.minRevisar != null ? p.minRevisar : "" };
+    });
+    var porCuenta = [];
+    lista.forEach(function (p) {
+      p.cuentas.forEach(function (c) {
+        porCuenta.push({ "Día": p.fecha, "Hora preoperacional": hora(p.hecha), "Ruta": rutaPreop(p.ruta), "Bus": p.interno, "Despachador": c.nombre,
+          "Le llegó": c.llego ? hora(c.llego) : "", "Lo tocó": c.toco ? hora(c.toco) : "", "Lo quitó sin abrirlo": c.borro ? hora(c.borro) : "",
+          "Revisó": c.reviso ? hora(c.reviso) : "", "Celular": c.dispositivo || "" });
+      });
+    });
+    var desp = s.datos.despachadores.map(function (x) {
+      return { "Despachador": x.nombre, "Rutas": (x.rutas || []).map(rutaPreop).join(", "), "Celulares con avisos": (x.celulares || []).length,
+        "Celulares": (x.celulares || []).map(function (c) { return c.dispositivo || "Celular"; }).join(" | ") };
+    });
+    var libro = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(libro, hojaDe(filas.length ? filas : [{ "Preoperacionales": "Ninguna" }], { "Revisada por": 30 }), "Preoperacional");
+    XLSX.utils.book_append_sheet(libro, hojaDe(porCuenta.length ? porCuenta : [{ "Marcas": "Ninguna" }], { Despachador: 30 }), "Por despachador");
+    XLSX.utils.book_append_sheet(libro, hojaDe(desp.length ? desp : [{ "Despachadores": "Ninguno" }], { Despachador: 30, Celulares: 40 }), "Despachadores");
+    XLSX.writeFile(libro, "preoperacional_" + s.fecha + ".xlsx");
+  }
+
   // ================================================================ novedades del conductor (sql v11)
   // El conductor las reporta desde su app: trasbordo, bus varado o daño, accidente o incidente, u otra. Cada una
   // tiene su número y puede traer un video de máximo 1 minuto, que se guarda 90 días. El trasbordo lo reporta el
@@ -5984,6 +6247,14 @@
     });
     $("alistEstado").addEventListener("change", function () { state.alist.estado = this.value; pintarAlistamiento(); });
     $("alistExcel").addEventListener("click", excelAlistamiento);
+    alCambiarFechas(["preopFecha"], function () { location.hash = "#/preoperacional/" + $("preopFecha").value; });
+    $("preopAntes").addEventListener("click", function () { location.hash = "#/preoperacional/" + sumarDias(state.preop.fecha, -1); });
+    $("preopDespues").addEventListener("click", function () { location.hash = "#/preoperacional/" + sumarDias(state.preop.fecha, 1); });
+    $("preopHoy").addEventListener("click", function () { location.hash = "#/preoperacional/" + diaDeHoy(); });
+    $("preopActualizar").addEventListener("click", function () { cargarPreop(); });
+    $("preopRuta").addEventListener("change", function () { state.preop.ruta = this.value; pintarPreop(); });
+    $("preopFiltro").addEventListener("change", function () { state.preop.filtro = this.value; pintarPreop(); });
+    $("preopExcel").addEventListener("click", excelPreop);
 
     // Novedades del conductor
     $("novForm").addEventListener("submit", function (ev) {
@@ -6043,6 +6314,7 @@
         else if (accion === "recargar-gestores") cargarGestores();
         else if (accion === "recargar-conductores") cargarConductores();
         else if (accion === "recargar-alistamiento") cargarAlistamiento();
+        else if (accion === "recargar-preop") cargarPreop();
         else if (accion === "recargar-movilidad") cargarMovilidad();
         else if (accion === "recargar-novedades") cargarNovedades();
         else if (accion === "recargar-fila") cargarFila();
@@ -6122,6 +6394,8 @@
           state.con.personas) cargarConductores(true);
       if (state.user && state.vista === "alistamiento" && !document.hidden && state.alist.fecha === diaDeHoy() && !state.alist.cargando &&
           state.alist.buses) cargarAlistamiento(true);
+      if (state.user && state.vista === "preoperacional" && !document.hidden && state.preop.fecha === diaDeHoy() && !state.preop.cargando &&
+          state.preop.datos) cargarPreop(true);
     }, cfg.REFRESCO_MS);
 
     client.auth.getSession().then(function (r) {

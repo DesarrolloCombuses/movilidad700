@@ -20,7 +20,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
-  <link rel="stylesheet" href="./css/control.css?v=0.22.0">
+  <link rel="stylesheet" href="./css/control.css?v=0.22.1">
 </head>
 <body>
 
@@ -54,6 +54,7 @@
       <a href="#/bases" data-pestana="bases">Por base</a>
       <a href="#/conductores" data-pestana="conductores">Por conductor</a>
       <a href="#/alistamiento" data-pestana="alistamiento">Alistamiento</a>
+      <a href="#/preoperacional" data-pestana="preoperacional">Preoperacional</a>
       <a href="#/bus" data-pestana="bus">Tarjeta del bus</a>
       <a href="#/informes" data-pestana="informes">Informes</a>
       <a href="#/movilidad" data-pestana="movilidad">Movilidad</a>
@@ -184,6 +185,32 @@
         </div>
       </div>
       <div id="alistCuerpo"></div>
+    </section>
+
+    <!-- ---- Preoperacional de las rutas: los avisos al celular y quién revisó (13-dic-2026) ---- -->
+    <section id="vistaPreop" class="vista" hidden>
+      <div class="cabeza">
+        <div>
+          <h1>Preoperacional</h1>
+          <p id="preopSub" class="sub"></p>
+        </div>
+        <div class="controles">
+          <select id="preopRuta" aria-label="Ruta"><option value="">Todas las rutas</option></select>
+          <select id="preopFiltro" aria-label="Filtro">
+            <option value="">Todas</option>
+            <option value="sin_revisar">Sin revisar</option>
+            <option value="fallas">Con fallas o no apta</option>
+            <option value="sin_aviso">Sin aviso al celular</option>
+          </select>
+          <button id="preopAntes" class="btn btn-sutil btn-cuadro" type="button" title="Día anterior" aria-label="Día anterior">‹</button>
+          <input id="preopFecha" type="date" aria-label="Día">
+          <button id="preopDespues" class="btn btn-sutil btn-cuadro" type="button" title="Día siguiente" aria-label="Día siguiente">›</button>
+          <button id="preopHoy" class="btn btn-sutil" type="button">Hoy</button>
+          <button id="preopActualizar" class="btn" type="button">Actualizar</button>
+          <button id="preopExcel" class="btn btn-sutil" type="button" disabled>Excel</button>
+        </div>
+      </div>
+      <div id="preopCuerpo"></div>
     </section>
 
     <!-- ---- La tarjeta de un bus ---- -->
@@ -427,7 +454,7 @@
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-<script src="./js/control-config.js?v=0.22.0"></script>
-<script src="./js/control.js?v=0.22.0"></script>
+<script src="./js/control-config.js?v=0.22.1"></script>
+<script src="./js/control.js?v=0.22.1"></script>
 </body>
 </html>

@@ -547,3 +547,7 @@ td.alist-celda { min-width: 150px; }
 .fila-punto tr.fila-grupo:first-child th { border-top: 0; }
 .fila-punto .fila-por-it { margin: 0; padding: 6px 12px 0; }
 #filaCampoIt select { max-width: 340px; }
+
+/* ---- Preoperacional de las rutas: avisos y quién revisó (13-dic-2026) ---- */
+#vistaPreop .seccion-titulo { margin-top: 18px; }
+#vistaPreop td .menor + strong { display: block; margin-top: 4px; }

@@ -270,6 +270,22 @@ que trabajaron"*. Pestaña **Por conductor** (`#/conductores/fecha`):
   salió por el biométrico o por la programación).
 - Sin la función en la base dice *"Falta correr tarjeta_viajes_conductor.sql"*.
 
+### Preoperacional de las rutas: los avisos y quién revisó (v0.22.1)
+Pedido del usuario el 13-dic-2026: *"¿es posible saber cuándo un despachador ve la notificación?"* → *"las dos"* (en el
+Portal de Documentos y aquí). Zamora, Aranjuez y la 313 hacen la preoperacional en el Portal de Documentos; al guardarla, a
+los celulares de los despachadores de esa ruta les llega un aviso (función `preop-avisos`). Pestaña **Preoperacional**
+(`#/preoperacional/fecha`):
+- Arriba: cuántas se hicieron, cuántas se revisaron, cuántas siguen sin revisar, el tiempo para revisar (la mitad, en menos
+  de eso) y cuántos avisos salieron.
+- **Despachadores:** cada cuenta con sus celulares con avisos (o *No ha activado los avisos*) y, ese día, cuántos avisos le
+  llegaron, cuántos tocó y cuántas revisó.
+- **Cada preoperacional:** hora, ruta, bus, estado, a cuántos celulares salió el aviso, cuándo le llegó, cuándo lo tocó (o si
+  lo quitó sin abrirlo) y cuándo se revisó, con los minutos desde que la hizo el conductor. Filtros por ruta, *Sin revisar*,
+  *Con fallas* y *Sin aviso*. Excel con 3 hojas.
+- *Le llegó* y *Lo tocó* los cuenta el celular; *Revisada* = abrió el checklist en el portal. Ningún celular avisa si la
+  persona solo miró el aviso sin tocarlo. Lo lee `control_preop_seguimiento` (`20261213150000_preop_seguimiento.sql`), que
+  solo lee; no trae cédulas ni nombres de conductores. Las cuentas de los despachadores no la pueden usar.
+
 ### La fila de los puntos y meter un bus a mano (v0.22.0, SQL v20)
 
 Pedido del usuario el 24-oct-2026: *"en el caso de que un GPS se dañe, la idea es que desde Control se pueda meter a la
