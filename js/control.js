@@ -101,6 +101,9 @@
     nov: { desde: null, hasta: null, lista: null, error: null, cargando: false, hay: true, tipo: "", limpiado: false },
     // La fila de los puntos y los metidos a mano (sql v20)
     fila: { filas: null, flota: [], aMano: [], diario: [], hayAMano: true, hayDiario: true, error: null, cargando: false, cargadoEn: null },
+    // Alarmas de arriba (v0.23.0): GPS muerto, bus sin despacho por la carretera, llegó sin despacho
+    alarmas: { lista: [], abierta: false, flota: [], llegados: [], turnos: null, turnosEn: 0, sinTurnos: false, cargando: false,
+      error: null, bienEn: 0, desde: 0, silencio: {} },
     // Movilidad: la Base de datos de Movilidad 2026 (movilidad.sql: ajustes y archivos planos)
     mov: { desde: null, hasta: null, datos: null, filas: null, error: null, cargando: false, resumenAbierto: false,
       noRealizadosPromesa: null,
@@ -375,6 +378,7 @@
   // ================================================================ entrar y salir
   function mostrarEntrar() {
     state.user = null;
+    pintarAlarmas();
     $("app").hidden = true;
     $("vistaEntrar").hidden = false;
     $("btnEntrar").disabled = false;
@@ -426,6 +430,8 @@
       ? "Esta cuenta está en tarjeta_revisores: puede corregir, aprobar daños y escribir control."
       : "Esta cuenta puede ver todo, pero no corregir. Para corregir, hay que agregarla a tarjeta_revisores en Supabase.";
     enrutar();
+    state.alarmas.desde = Date.now();
+    cargarAlarmas();
   }
 
   async function alEntrar(ev) {
@@ -3822,6 +3828,229 @@
     } catch (_) { /* se intenta la próxima vez */ }
   }
 
+  // ================================================================ ALARMAS (v0.23.0): GPS muerto y bus sin despacho
+  // Pedido del usuario (25-nov-2026): "cuando muera un GPS también se debe tener una alarma, eso es super importante",
+  // y lo mismo para los viajes que salen sin despacho. Un letrero rojo arriba, en todas las pestañas, que se revisa solo
+  // cada minuto. Solo lee lo que ya publica el programa de la fila (enturne_flota), la programación y la tarjeta.
+  // - GPS MUERTO: el bus debería estar trabajando y su GPS se calló. Medido el 25-nov: andando reportan cada 1 a 5 min y
+  //   parqueados hasta cada 15. Despachado: 12 min o más; en la fila o en su turno sin despacho: 25 min o más. Fuera de
+  //   turno y sin despacho (guardado) no avisa. Si se calla más de la mitad de la flota a la vez, un solo aviso.
+  // - VA SIN DESPACHO: bus sin despacho, con GPS al día, a más de 5 km de los puntos de Medellín y a más de 3 km del
+  //   aeropuerto, o sea por la carretera. Así no avisa los movimientos dentro de Medellín (de Almacentro a Nutibara) ni
+  //   el despacho que se pone un minuto tarde: el aviso del programa de la fila dio 64 el 25-nov y solo 20 eran reales.
+  // - LLEGÓ SIN DESPACHO: el viaje sin despacho que la tarjeta ya confirmó, durante 40 min después de llegar.
+  var ALARMA = {
+    CADA_MS: 60 * 1000, TURNOS_CADA_MS: 10 * 60 * 1000, GPS_ANDANDO_MIN: 12, GPS_QUIETO_MIN: 25, GPS_AL_DIA_MIN: 5,
+    LEJOS_MEDELLIN_M: 5000, LEJOS_AEROPUERTO_M: 3000, LLEGO_MIN: 40, SILENCIO_MIN: 30, SERVIDOR_QUIETO_MIN: 5,
+    ERROR_MIN: 3, TURNO_HOLGURA_MIN: 30,
+  };
+  var CENTROS_MEDELLIN = [["Almacentro", 6.2364, -75.57095], ["CC San Diego", 6.23692, -75.57], ["Nutibara", 6.2529, -75.56683],
+    ["Terminal Norte", 6.27981, -75.57143]];
+  var CENTRO_AEROPUERTO = [6.17121, -75.43148];     // Patio Azul
+  var NOMBRE_IT = { 4500: "Terminalnorte-autopista-aeropuerto", 4501: "Aeropuerto-autopista-terminalnorte",
+    4502: "Nutibara-exposiciones-tunel-aeropuerto", 4503: "Aeropuerto-Tunel-Exposiciones-Nutibara",
+    4504: "ccsandiego-tunel-aeropuerto", 4505: "Almacentro-Tunel-Aeropuerto", 4507: "Aeropuerto - Tunel - ccsandiego" };
+  var TITULO_BASE = document.title;
+  var LLAVE_SILENCIO = "control-alarmas-silencio";
+
+  function metrosEntre(a1, o1, a2, o2) {
+    var rad = Math.PI / 180, x = (o2 - o1) * rad * Math.cos((a1 + a2) / 2 * rad), y = (a2 - a1) * rad;
+    return 6371000 * Math.sqrt(x * x + y * y);
+  }
+  function kmAlarma(m) { return (Math.round(m / 100) / 10).toFixed(1).replace(".", ","); }
+  function leerSilencio() {
+    try { return JSON.parse(localStorage.getItem(LLAVE_SILENCIO) || "{}") || {}; } catch (_) { return {}; }
+  }
+  function guardarSilencio(s) {
+    try { localStorage.setItem(LLAVE_SILENCIO, JSON.stringify(s)); } catch (_) { /* sin almacenamiento: dura esta vista */ }
+    state.alarmas.silencio = s;
+  }
+
+  // La programación de ayer y hoy, por bus: [[entrada, salida], ...] en milisegundos. Se pide cada 10 min.
+  async function cargarTurnosAlarma() {
+    var a = state.alarmas;
+    if (a.turnos && Date.now() - a.turnosEn < ALARMA.TURNOS_CADA_MS) return;
+    var hoy = fechaDe(Date.now());
+    var r = await conTiempo(client.from("programacion_turnos").select("vehiculo,entrada_ts,salida_ts")
+      .in("fecha", [sumarDias(hoy, -1), hoy]).not("entrada_ts", "is", null).not("salida_ts", "is", null).limit(5000));
+    if (r.error) throw r.error;
+    var t = {};
+    (r.data || []).forEach(function (p) {
+      var k = String(p.vehiculo || "").trim().replace(/^0+/, "");
+      var ini = Date.parse(p.entrada_ts), fin = Date.parse(p.salida_ts);
+      if (k && ini && fin) (t[k] = t[k] || []).push([ini, fin]);
+    });
+    a.turnos = t;
+    a.turnosEn = Date.now();
+  }
+
+  function enTurnoAlarma(bus, ahora) {
+    var m = ALARMA.TURNO_HOLGURA_MIN * 60000;
+    return ((state.alarmas.turnos || {})[bus] || []).some(function (x) { return x[0] - m <= ahora && ahora <= x[1] + m; });
+  }
+
+  async function cargarAlarmas() {
+    var a = state.alarmas;
+    if (a.cargando || !state.user) return;
+    a.cargando = true;
+    try {
+      var hoy = diaDeHoy();
+      var r = await Promise.all([
+        conTiempo(client.from("enturne_flota").select("mid,interno,estado,itinerario_id,gps_en,lat,lon,actualizado_en").limit(500)),
+        conTiempo(client.from("tarjeta_viajes").select("interno,punto_salida,punto_llegada,arranco_en,despacho_en,llego_en,pasajeros")
+          .gte("dia", sumarDias(hoy, -1)).eq("sin_despacho", true).is("repetido_de", null)
+          .gte("llego_en", new Date(Date.now() - ALARMA.LLEGO_MIN * 60000).toISOString()).limit(200)),
+        cargarTurnosAlarma().then(function () { return null; }, function (e) { return e || true; }),
+      ]);
+      if (r[0].error) throw r[0].error;
+      a.flota = r[0].data || [];
+      a.llegados = r[1].error ? [] : r[1].data || [];
+      a.sinTurnos = !!r[2] && !a.turnos;
+      a.error = null;
+      a.bienEn = Date.now();
+    } catch (err) {
+      a.error = err;
+    } finally {
+      a.cargando = false;
+      armarAlarmas(Date.now());
+      pintarAlarmas();
+    }
+  }
+
+  function nombreItAlarma(v) { return NOMBRE_IT[String(v)] || String(v || ""); }
+
+  // ¿La última posición está en un punto? (500 m de los de Medellín; 2 km de Patio Azul, que alcanza el aeropuerto)
+  // El 25-nov el 753 (Almacentro) y el 745 (Nutibara) despachados y parqueados dieron falsa alarma a los 12 min.
+  function enUnPuntoAlarma(b) {
+    if (b.lat == null || b.lon == null) return false;
+    if (CENTROS_MEDELLIN.some(function (c) { return metrosEntre(+b.lat, +b.lon, c[1], c[2]) <= 500; })) return true;
+    return metrosEntre(+b.lat, +b.lon, CENTRO_AEROPUERTO[0], CENTRO_AEROPUERTO[1]) <= 2000;
+  }
+
+  // Las alarmas de este momento: [{clave, tipo, bus, titulo, texto}]
+  function armarAlarmas(ahora) {
+    var a = state.alarmas, lista = [];
+    if (a.error) {
+      if (ahora - (a.bienEn || a.desde || ahora) >= ALARMA.ERROR_MIN * 60000)
+        lista.push({ clave: "sin-revisar", tipo: "error", bus: "", titulo: "Alarmas sin revisar",
+          texto: "No se pudieron revisar las alarmas de GPS y despachos " + haceTexto(ahora - (a.bienEn || a.desde || ahora)) +
+            ". Revise la conexión a internet." });
+      a.lista = lista;
+      return;
+    }
+    var por = flotaPorBus(a.flota), buses = Object.keys(por);
+    var ultima = 0;
+    (a.flota || []).forEach(function (b) { ultima = Math.max(ultima, Date.parse(b.actualizado_en) || 0); });
+    if (!ultima || ahora - ultima > ALARMA.SERVIDOR_QUIETO_MIN * 60000) {
+      lista.push({ clave: "servidor", tipo: "servidor", bus: "", titulo: "Fila sin publicar",
+        texto: "El programa de la fila no publica " + (ultima ? haceTexto(ahora - ultima) : "nada") +
+          ": no se pueden revisar los GPS ni la fila." });
+    } else {
+      var frescos = buses.filter(function (k) { return ahora - (Date.parse(por[k].gps_en) || 0) <= 10 * 60000; }).length;
+      if (buses.length && frescos < buses.length / 2) {
+        lista.push({ clave: "gps-todos", tipo: "gps", bus: "", titulo: "GPS de la flota",
+          texto: "Solo " + frescos + " de " + buses.length + " buses reportan GPS en los últimos 10 min: ¿se cayó Sonar o la señal?" });
+      } else {
+        buses.sort(function (x, y) { return Number(x) - Number(y); }).forEach(function (k) {
+          var b = por[k], gpsMs = Date.parse(b.gps_en) || 0, min = gpsMs ? (ahora - gpsMs) / 60000 : null;
+          // Despachado pero todavía parqueado en un punto (esperando salir) reporta como parqueado: cada 10-15 min.
+          var parqueado = enUnPuntoAlarma(b), andando = b.estado === "despachado" && !parqueado;
+          var enFila = b.estado === "en_fila", turno = enTurnoAlarma(k, ahora);
+          if ((andando && (min == null || min >= ALARMA.GPS_ANDANDO_MIN)) ||
+              (!andando && (enFila || turno || b.estado === "despachado") && (min == null || min >= ALARMA.GPS_QUIETO_MIN))) {
+            lista.push({ clave: "gps-" + k, tipo: "gps", bus: k, titulo: "GPS muerto",
+              texto: "El " + k + (andando ? " va despachado" + (b.itinerario_id ? " (" + nombreItAlarma(b.itinerario_id) + ")" : "")
+                : enFila ? " está en la fila" : b.estado === "despachado" ? " está despachado" +
+                  (b.itinerario_id ? " (" + nombreItAlarma(b.itinerario_id) + ")" : "") + " pero sigue en el punto"
+                : " está en su turno sin despacho") +
+                " y su GPS no reporta " + (gpsMs ? haceTexto(ahora - gpsMs) + " (el último a las " + hora(b.gps_en) + ")" : "nunca") + "." });
+            return;
+          }
+          if (b.estado !== "despachado" && !enFila && min != null && min <= ALARMA.GPS_AL_DIA_MIN && b.lat != null && b.lon != null) {
+            var dMed = Math.min.apply(null, CENTROS_MEDELLIN.map(function (c) { return metrosEntre(+b.lat, +b.lon, c[1], c[2]); }));
+            var dAer = metrosEntre(+b.lat, +b.lon, CENTRO_AEROPUERTO[0], CENTRO_AEROPUERTO[1]);
+            if (dMed > ALARMA.LEJOS_MEDELLIN_M && dAer > ALARMA.LEJOS_AEROPUERTO_M)
+              lista.push({ clave: "via-" + k, tipo: "via", bus: k, titulo: "Va sin despacho",
+                texto: "El " + k + " va por la carretera SIN DESPACHO: a " + kmAlarma(dMed) + " km de Medellín y a " +
+                  kmAlarma(dAer) + " km del aeropuerto (GPS de las " + hora(b.gps_en) + ")." });
+          }
+        });
+      }
+    }
+    (a.llegados || []).forEach(function (v) {
+      var k = String(v.interno || "").trim().replace(/^0+/, ""), sale = v.arranco_en || v.despacho_en;
+      lista.push({ clave: "llego-" + k + "-" + (sale || v.llego_en), tipo: "llego", bus: k, titulo: "Llegó sin despacho",
+        texto: "El " + k + " salió de " + (v.punto_salida || "un sitio fuera de los puntos") + (sale ? " a las " + hora(sale) : "") +
+          " y llegó a " + (v.punto_llegada || "otro sitio") + " a las " + hora(v.llego_en) + " sin despacho, con " +
+          (v.pasajeros == null ? "?" : v.pasajeros) + " pasajeros." });
+    });
+    a.lista = lista;
+  }
+
+  var ORDEN_ALARMA = { error: 0, servidor: 1, gps: 2, via: 3, llego: 4 };
+
+  function pintarAlarmas() {
+    var a = state.alarmas, caja = $("alarmas");
+    if (!caja) return;
+    var ahora = Date.now(), sil = leerSilencio(), cambio = false;
+    Object.keys(sil).forEach(function (k) { if (!(sil[k] > ahora)) { delete sil[k]; cambio = true; } });
+    if (cambio) guardarSilencio(sil);
+    var todas = (a.lista || []).slice().sort(function (x, y) { return ORDEN_ALARMA[x.tipo] - ORDEN_ALARMA[y.tipo]; });
+    var vivas = todas.filter(function (x) { return !(sil[x.clave] > ahora); });
+    var vistas = todas.length - vivas.length;
+    document.title = (vivas.length ? "(" + vivas.length + ") " : "") + TITULO_BASE;
+    if (!state.user || !vivas.length) {
+      caja.hidden = true;
+      caja.innerHTML = "";
+      return;
+    }
+    // "GPS muerto: 790, 791 · Va sin despacho: 733"
+    var grupos = [], porTitulo = {};
+    vivas.forEach(function (x) {
+      if (!porTitulo[x.titulo]) { porTitulo[x.titulo] = []; grupos.push(x.titulo); }
+      if (x.bus) porTitulo[x.titulo].push(x.bus);
+    });
+    var resumen = grupos.map(function (g) { return g + (porTitulo[g].length ? ": " + porTitulo[g].join(", ") : ""); }).join(" · ");
+    caja.hidden = false;
+    caja.setAttribute("data-tono", vivas.some(function (x) { return x.tipo === "gps" || x.tipo === "via"; }) ? "alarma" : "aviso");
+    caja.innerHTML = '<div class="alarmas-barra">' +
+        '<span class="alarmas-icono" aria-hidden="true">!</span>' +
+        '<b class="alarmas-cuenta">' + vivas.length + (vivas.length === 1 ? " alarma" : " alarmas") + "</b>" +
+        '<span class="alarmas-resumen">' + esc(resumen) + "</span>" +
+        '<button type="button" class="btn btn-chico alarmas-ver" data-alarma-ver aria-expanded="' + !!a.abierta + '">' +
+          (a.abierta ? "Ocultar" : "Ver") + "</button>" +
+      "</div>" +
+      (a.abierta ? '<ul class="alarmas-lista">' + vivas.map(function (x) {
+          return '<li data-tipo="' + x.tipo + '"><div class="alarmas-texto"><b>' + esc(x.titulo) + "</b> " + esc(x.texto) + "</div>" +
+            '<div class="alarmas-acciones">' +
+              (x.bus ? '<a class="btn btn-sutil btn-chico" href="#/bus/' + encodeURIComponent(x.bus) + "/" + diaDeHoy() + '">Tarjeta del bus</a>' : "") +
+              '<button type="button" class="btn btn-sutil btn-chico" data-alarma-vista="' + esc(x.clave) + '">Ya la vi (' +
+                ALARMA.SILENCIO_MIN + " min)</button>" +
+            "</div></li>";
+        }).join("") + "</ul>" +
+        '<p class="alarmas-pie">Se revisa sola cada minuto.' +
+          (vistas ? " " + vistas + (vistas === 1 ? " alarma escondida" : " alarmas escondidas") + " por " + ALARMA.SILENCIO_MIN + " min." : "") +
+          (a.sinTurnos ? " Sin la programación: los buses parqueados no se revisan." : "") +
+          ' Un bus con el GPS dañado se mete a la fila desde la pestaña <a href="#/fila">Fila</a>.</p>' : "");
+  }
+
+  function clicAlarmas(t) {
+    var el;
+    if (t.closest("[data-alarma-ver]")) {
+      state.alarmas.abierta = !state.alarmas.abierta;
+      pintarAlarmas();
+      return true;
+    }
+    if ((el = t.closest("[data-alarma-vista]"))) {
+      var s = leerSilencio();
+      s[el.getAttribute("data-alarma-vista")] = Date.now() + ALARMA.SILENCIO_MIN * 60000;
+      guardarSilencio(s);
+      pintarAlarmas();
+      return true;
+    }
+    return false;
+  }
+
   // ================================================================ FILA (sql v20): quién espera turno, y meter a mano
   // La fila que publica el programa de la fila (enturne_filas), la misma de la app del aeropuerto y el portal del
   // conductor. El bus con el GPS dañado no lo ve llegar nadie y nunca entra: un despachador lo mete a mano
@@ -6336,6 +6565,7 @@
       if ((el = t.closest("[data-nov-video]"))) return verVideoNovedad(el.getAttribute("data-nov-video"));
       if ((el = t.closest("[data-nov-anular]"))) return abrirAnularNovedad(el.getAttribute("data-nov-anular"));
       if ((el = t.closest("[data-per-anular]"))) return abrirAnularPersonal(el.getAttribute("data-per-anular"));
+      if (clicAlarmas(t)) return;
       if ((el = t.closest("[data-fila-sacar]"))) return abrirSacarAMano(el.getAttribute("data-fila-sacar"));
       if (t.closest("a, input, textarea, select, form")) return;
       if ((el = t.closest("tr[data-mov-dia]"))) {
@@ -6386,6 +6616,14 @@
     setInterval(function () {
       if (state.user && state.vista === "fila" && !document.hidden) cargarFila(true);
     }, 30 * 1000);
+
+    // Las alarmas (GPS muerto, sin despacho) se revisan cada minuto en cualquier pestaña, y al volver a la ventana.
+    setInterval(function () {
+      if (state.user && !document.hidden) cargarAlarmas();
+    }, ALARMA.CADA_MS);
+    document.addEventListener("visibilitychange", function () {
+      if (state.user && !document.hidden && Date.now() - (state.alarmas.bienEn || 0) > 20000) cargarAlarmas();
+    });
 
     // El día de hoy se vuelve a pedir solo cada 2 minutos mientras se ve (en el Día o en Por base).
     setInterval(function () {

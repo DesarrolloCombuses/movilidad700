@@ -548,6 +548,39 @@ td.alist-celda { min-width: 150px; }
 .fila-punto .fila-por-it { margin: 0; padding: 6px 12px 0; }
 #filaCampoIt select { max-width: 340px; }
 
+/* ---------------------------------------------------------------- alarmas (v0.23.0): GPS muerto y bus sin despacho */
+/* Va dentro de la barra de arriba (que se queda fija al bajar): se ve en todas las pestañas. */
+.alarmas {
+  flex-basis: 100%; order: 10; margin: 2px 0 0;
+  border: 1px solid #f1b4ad; border-radius: var(--radius-sm); background: var(--danger-soft); color: var(--ink);
+}
+.alarmas[data-tono="aviso"] { border-color: #f0d9a0; background: var(--warn-soft); }
+.alarmas-barra { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; }
+.alarmas-icono {
+  display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: 50%;
+  background: var(--danger); color: #fff; font-weight: 800; font-size: 14px; animation: alarma-late 1.6s ease-in-out infinite;
+}
+.alarmas[data-tono="aviso"] .alarmas-icono { background: var(--warn); animation: none; }
+.alarmas-cuenta { color: var(--danger); white-space: nowrap; }
+.alarmas[data-tono="aviso"] .alarmas-cuenta { color: var(--warn-ink); }
+.alarmas-resumen { flex: 1 1 200px; min-width: 0; font-weight: 600; color: var(--ink-2); overflow-wrap: anywhere; }
+.alarmas-ver { margin-left: auto; }
+.alarmas-lista { list-style: none; margin: 0; padding: 0 12px 4px; display: grid; gap: 6px; max-height: 50vh; overflow-y: auto; }
+.alarmas-lista li {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 10px;
+  background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--danger); border-radius: var(--radius-sm);
+}
+.alarmas-lista li[data-tipo="llego"], .alarmas-lista li[data-tipo="servidor"], .alarmas-lista li[data-tipo="error"] { border-left-color: var(--warn); }
+.alarmas-texto { flex: 1 1 320px; min-width: 0; }
+.alarmas-acciones { display: flex; gap: 6px; flex-wrap: wrap; }
+.alarmas-pie { margin: 0; padding: 4px 12px 10px; color: var(--muted); font-size: 13px; }
+@keyframes alarma-late {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(180, 35, 24, .45); }
+  50% { box-shadow: 0 0 0 6px rgba(180, 35, 24, 0); }
+}
+@media (prefers-reduced-motion: reduce) { .alarmas-icono { animation: none; } }
+@media print { .alarmas { display: none !important; } }
+
 /* ---- Preoperacional de las rutas: avisos y quién revisó (13-dic-2026) ---- */
 #vistaPreop .seccion-titulo { margin-top: 18px; }
 #vistaPreop td .menor + strong { display: block; margin-top: 4px; }

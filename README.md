@@ -270,7 +270,7 @@ que trabajaron"*. Pestaña **Por conductor** (`#/conductores/fecha`):
   salió por el biométrico o por la programación).
 - Sin la función en la base dice *"Falta correr tarjeta_viajes_conductor.sql"*.
 
-### Preoperacional de las rutas: los avisos y quién revisó (v0.22.1)
+### Preoperacional de las rutas: los avisos y quién revisó (v0.24.0)
 Pedido del usuario el 13-dic-2026: *"¿es posible saber cuándo un despachador ve la notificación?"* → *"las dos"* (en el
 Portal de Documentos y aquí). Zamora, Aranjuez y la 313 hacen la preoperacional en el Portal de Documentos; al guardarla, a
 los celulares de los despachadores de esa ruta les llega un aviso (función `preop-avisos`). Pestaña **Preoperacional**
@@ -285,6 +285,21 @@ los celulares de los despachadores de esa ruta les llega un aviso (función `pre
 - *Le llegó* y *Lo tocó* los cuenta el celular; *Revisada* = abrió el checklist en el portal. Ningún celular avisa si la
   persona solo miró el aviso sin tocarlo. Lo lee `control_preop_seguimiento` (`20261213150000_preop_seguimiento.sql`), que
   solo lee; no trae cédulas ni nombres de conductores. Las cuentas de los despachadores no la pueden usar.
+
+### Alarmas arriba: GPS muerto y bus sin despacho (v0.23.0)
+Pedido del usuario el 25-nov-2026: *"cuando muera un GPS también se debe tener una alarma, eso es super importante"*, y
+lo mismo para los viajes que salen sin despacho. Un letrero rojo dentro de la barra de arriba, en **todas las pestañas**,
+que se revisa solo cada minuto (y al volver a la ventana). El título de la pestaña del navegador lleva la cuenta: *(2)*.
+Solo lee: `enturne_flota` (lo que publica el programa de la fila), `programacion_turnos` y `tarjeta_viajes`.
+- **GPS muerto:** el bus debería estar trabajando y su GPS se calló. Medido el 25-nov: andando reportan cada 1 a 5 min y
+  parqueados hasta cada 15. Despachado: 12 min o más; en la fila o en su turno sin despacho: 25 min o más. Fuera de
+  turno y sin despacho (guardado) no avisa. Si se calla más de la mitad de la flota a la vez, un solo aviso.
+- **Va sin despacho:** bus sin despacho, con GPS al día, a más de 5 km de los puntos de Medellín y a más de 3 km del
+  aeropuerto: va por la carretera. No avisa los movimientos dentro de Medellín ni el despacho que se pone un minuto tarde
+  (el aviso del programa de la fila dio 64 el 25-nov y solo 20 eran de verdad).
+- **Llegó sin despacho:** el viaje sin despacho que la tarjeta ya confirmó, con sus pasajeros, por 40 min.
+- Si el programa de la fila deja de publicar, o no se pueden leer los datos, lo dice en amarillo.
+- *Ver* abre la lista; cada alarma tiene *Tarjeta del bus* y *Ya la vi*, que la esconde 30 min en ese PC.
 
 ### La fila de los puntos y meter un bus a mano (v0.22.0, SQL v20)
 
